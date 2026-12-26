@@ -1,8 +1,8 @@
-import CastKit
 import CryptoKit
 import Foundation
 import Security
 import Testing
+@testable import CastKit
 
 // One at a time: making keys keeps a thread busy for seconds, and all of these at once left none for the tests that
 // wait for something to happen.
@@ -215,14 +215,8 @@ import Testing
     @Test(arguments: CastRevokedPathCertificate.allCases)
     func rejectsRevokedSPKIAnywhereInValidatedPath(_ certificate: CastRevokedPathCertificate) throws {
         let fixture = try CastAuthFixture()
-        let spki: Data
-        switch certificate {
-        case .leaf: spki = fixture.leaf.spki
-        case .intermediate: spki = fixture.issuer.spki
-        case .anchor: spki = fixture.root.spki
-        }
         var response = try fixture.response()
-        response.crl = try fixture.crl(revokedSPKI: spki)
+        response.crl = try fixture.crl(revokedSPKI: fixture.certificate(certificate).spki)
         expectAuthFailure(.revokedPublicKey) { try fixture.verifier().verify(response, context: fixture.context()) }
     }
 
@@ -303,6 +297,58 @@ import Testing
         response.crl = try fixture.crl() + fixture.crl(revokedSerial: fixture.leaf.serial)
         let identity = try fixture.verifier().verify(response, context: fixture.context())
         #expect(identity.commonName == "Cast test device")
+    }
+
+    @Test(arguments: CastRevokedPathCertificate.allCases)
+    func refusesAPathThatTheBuiltInListRevokes(_ certificate: CastRevokedPathCertificate) throws {
+        let fixture = try CastAuthFixture()
+        // As old as the real one: its own dates and its signer's have passed. The device sends a current, clean list.
+        let list = try fixture.crl(
+            notBefore: -3 * CastAuthFixture.year, notAfter: -2 * CastAuthFixture.year,
+            revokedSPKI: fixture.certificate(certificate).spki
+        )
+        let verifier = try fixture.verifier(builtInList: list)
+        let response = try fixture.response()
+        expectAuthFailure(.revokedPublicKey) { try verifier.verify(response, context: fixture.context()) }
+    }
+
+    @Test func refusesASerialNumberThatTheBuiltInListRevokes() throws {
+        let fixture = try CastAuthFixture()
+        let verifier = try fixture.verifier(builtInList: fixture.crl(revokedSerial: fixture.leaf.serial))
+        let response = try fixture.response()
+        expectAuthFailure(.revokedSerialNumber) { try verifier.verify(response, context: fixture.context()) }
+        let otherSerial = try fixture.verifier(builtInList: fixture.crl(revokedSerial: fixture.leaf.serial + 1))
+        #expect(try otherSerial.verify(response, context: fixture.context()).commonName == "Cast test device")
+    }
+
+    @Test func aCleanBuiltInListDoesNotReplaceTheRequiredOne() throws {
+        let fixture = try CastAuthFixture()
+        let verifier = try fixture.verifier(builtInList: fixture.crl())
+        var response = try fixture.response()
+        response.crl = nil
+        expectAuthFailure(.missingCRL) { try verifier.verify(response, context: fixture.context()) }
+    }
+
+    /// Google's signature over the list, and its signer's certificate as of the day that Chromium checks it.
+    @Test func theBuiltInListIsSignedByGoogle() throws {
+        let list = try CastBuiltInCRL.verified.get()
+        #expect(SHA256.hash(data: list.bundle).map { String(format: "%02x", $0) }.joined()
+            == "2576ba74902221bd1a231a67cc4fc6862bd85d438edec26881fa1f5dfe5e25fc")
+        #expect(list.publicKeyHashes.count == 13)
+        #expect(list.serialRanges.count == 2)
+        #expect(list.notBefore == Date(timeIntervalSince1970: 1_691_180_816))
+
+        let root = try CastCertificate(CastTrustRoots.crl)
+        func failure(_ bundle: Data, now: Date = CastBuiltInCRL.signerCheckDate) -> CastAuthError? {
+            do {
+                _ = try CastCRL.verify(bundle, root: root, now: now, checksOwnDates: false)
+                return nil
+            } catch { return error as? CastAuthError }
+        }
+        var changed = CastBuiltInCRL.bundle
+        changed[changed.startIndex + 40] ^= 1
+        #expect(failure(changed) == .invalidCRLSignature)
+        #expect(failure(CastBuiltInCRL.bundle, now: Date(timeIntervalSince1970: 1_793_923_200)) == .certificateExpired)
     }
 
     @Test func cacheKeepsTheNewestSignedBundle() {
@@ -442,6 +488,21 @@ private final class CastAuthFixture {
 
     func verifier(cache: any CastCRLCache = InMemoryCastCRLCache()) -> CastDeviceVerifier {
         CastDeviceVerifier(trustedRoots: [root.der], crlRoot: crlRoot.der, crlCache: cache)
+    }
+
+    func verifier(builtInList: Data) throws -> CastDeviceVerifier {
+        let list = try CastCRL.verify(builtInList, root: CastCertificate(crlRoot.der), now: now, checksOwnDates: false)
+        return CastDeviceVerifier(
+            trustedRoots: [root.der], crlRoot: crlRoot.der, crlCache: InMemoryCastCRLCache(), builtInCRL: list
+        )
+    }
+
+    func certificate(_ place: CastRevokedPathCertificate) -> Certificate {
+        switch place {
+        case .leaf: leaf
+        case .intermediate: issuer
+        case .anchor: root
+        }
     }
 
     func context(video: Bool = false) -> CastAuthContext {

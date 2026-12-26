@@ -15,7 +15,10 @@ struct CastCRL {
     let publicKeyHashes: Set<Data>
     let serialRanges: [SerialRange]
 
-    static func verify(_ bundle: Data, root: CastCertificate, now: Date) throws -> CastCRL {
+    /// - Parameter checksOwnDates: false for the built-in list, whose signer is checked as of a day in the past.
+    static func verify(
+        _ bundle: Data, root: CastCertificate, now: Date, checksOwnDates: Bool = true
+    ) throws -> CastCRL {
         let entries = try CastProto.decode(bundle).filter { $0.number == 1 }
         guard entries.count <= 16 else { throw CastAuthError.inputTooLarge }
         var sawUnsupportedVersion = false
@@ -47,8 +50,10 @@ struct CastCRL {
                   let afterSeconds = try CastProto.optionalInteger(3, in: tbs) else { throw CastAuthError.malformedCRL }
             let before = Date(timeIntervalSince1970: TimeInterval(beforeSeconds))
             let after = min(Date(timeIntervalSince1970: TimeInterval(afterSeconds)), path.map(\.notAfter).min()!)
-            guard before <= now else { throw CastAuthError.crlNotYetValid }
-            guard now <= after, before <= after else { throw CastAuthError.crlExpired }
+            if checksOwnDates {
+                guard before <= now else { throw CastAuthError.crlNotYetValid }
+                guard now <= after, before <= after else { throw CastAuthError.crlExpired }
+            }
             var hashes: Set<Data> = []
             for field in tbs where field.number == 4 {
                 guard let hash = field.bytes, hash.count == 32 else { throw CastAuthError.invalidCRLHash }
@@ -73,6 +78,11 @@ struct CastCRL {
     func check(_ path: [CastCertificate], now: Date) throws {
         guard notBefore <= now else { throw CastAuthError.crlNotYetValid }
         guard now <= notAfter else { throw CastAuthError.crlExpired }
+        try checkRevocations(path)
+    }
+
+    /// Looks for the path on the list, however old the list is.
+    func checkRevocations(_ path: [CastCertificate]) throws {
         for (index, certificate) in path.enumerated() {
             let hash = Data(SHA256.hash(data: certificate.spki))
             guard !publicKeyHashes.contains(hash) else { throw CastAuthError.revokedPublicKey }

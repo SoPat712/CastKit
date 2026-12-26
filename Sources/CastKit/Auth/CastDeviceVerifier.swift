@@ -6,6 +6,8 @@ public struct CastDeviceVerifier: CastDeviceAuthenticating {
     private let trustedRoots: [Data]
     private let crlRoot: Data
     private let crlCache: any CastCRLCache
+    /// Nil for the list that comes with this package.
+    private let builtInCRL: CastCRL?
 
     /// Creates a verifier. Injected anchors are useful for isolated tests; production uses the built-in roots.
     public init(
@@ -16,6 +18,14 @@ public struct CastDeviceVerifier: CastDeviceAuthenticating {
         self.trustedRoots = trustedRoots
         self.crlRoot = crlRoot
         self.crlCache = crlCache
+        builtInCRL = nil
+    }
+
+    init(trustedRoots: [Data], crlRoot: Data, crlCache: any CastCRLCache, builtInCRL: CastCRL) {
+        self.trustedRoots = trustedRoots
+        self.crlRoot = crlRoot
+        self.crlCache = crlCache
+        self.builtInCRL = builtInCRL
     }
 
     /// Verifies a decoded response, in protocol order. Call on a connection worker, away from the main thread.
@@ -50,6 +60,8 @@ public struct CastDeviceVerifier: CastDeviceAuthenticating {
             path = try CastPathValidator(roots: anchors).build(leaf: leaf, intermediates: intermediates, date: date, device: true)
         } catch is CastDERError { throw CastAuthError.malformedCertificateExtension }
 
+        // The built-in list only refuses devices; it never stands in for the current one that is required below.
+        try (builtInCRL ?? CastBuiltInCRL.verified.get()).checkRevocations(path)
         let revocationRoot = try Self.parse(crlRoot, failure: .malformedTrustedRoot)
         let cachedBytes = crlCache.load()
         let deviceCRL = Self.crlResult(response.crl, root: revocationRoot, now: context.now)
