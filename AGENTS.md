@@ -45,7 +45,9 @@ list and its date, and the numbers in its test.
 
 ## Commits and privacy
 
-- Small commits on a branch, one per change, each message saying what changed and why. No assistant attribution or
-  co-author trailers. Add a line to `CHANGELOG.md` for what users notice.
+- Small commits on a branch, one per change. The subject follows [Conventional Commits](https://www.conventionalcommits.org):
+  `type(scope): summary`, the scope optional, the type one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`,
+  `ci`, `chore` and `revert`, with a `!` before the colon for a breaking change. The body says why the change is needed.
+  No assistant attribution or co-author trailers. Add a line to `CHANGELOG.md` for what users notice.
 - Never commit personal information: device names or IDs, home-network addresses, server names, account data, tokens or
   local paths. Use `example.com` and `192.0.2.x` in tests and documentation.
