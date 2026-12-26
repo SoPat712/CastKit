@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import dnssd
 
 /// A resolved Bonjour receiver. A group's identity is independent of its current leader.
 public struct CastDevice: Sendable, Equatable, Identifiable {
@@ -70,6 +71,10 @@ struct CastDiscoveryTiming: Sendable {
 /// What a search for devices reports while it runs.
 enum CastBrowserEvent: Sendable {
     case results(Set<NWBrowser.Result>)
+    /// The search runs, so this app may look for devices.
+    case allowed
+    /// Local Network access is off for this app. The search goes on, and finds nothing until it is turned on.
+    case denied
     case failed
 }
 
@@ -84,6 +89,8 @@ public actor CastDiscovery {
     private var browsing: Task<Void, Never>?
     /// Whether browsing failed and starts again in a moment.
     private var isRestarting = false
+    private var accessObserver: (@Sendable (Bool) async -> Void)?
+    private var isAllowed = true
     private var generation = UUID()
     private var resolutions: [NWEndpoint: NWConnection] = [:]
     private var expiryTasks: [NWEndpoint: Task<Void, Never>] = [:]
@@ -119,6 +126,14 @@ public actor CastDiscovery {
             Task { await self?.removeObserver(id) }
         }
         return stream
+    }
+
+    /// Tells of each change in whether this app may look for devices at all: iOS lets a person turn Local Network
+    /// access off for one app, and browsing then finds nothing without ever failing. Says so at once if it is off.
+    /// There is one observer; a new one replaces it.
+    public func observeAccess(_ observer: @escaping @Sendable (Bool) async -> Void) async {
+        accessObserver = observer
+        if !isAllowed { await observer(false) }
     }
 
     /// Starts Bonjour browsing and resolves each service's actual host and port.
@@ -163,9 +178,11 @@ public actor CastDiscovery {
     private func removeObserver(_ id: UUID) { observers[id] = nil }
     private func publish() { for observer in observers.values { observer.yield(snapshot) } }
 
-    private func received(_ event: CastBrowserEvent, generation token: UUID) {
+    private func received(_ event: CastBrowserEvent, generation token: UUID) async {
         switch event {
         case .results(let results): update(results, generation: token)
+        case .allowed: await accessChanged(true, generation: token)
+        case .denied: await accessChanged(false, generation: token)
         case .failed: failed(generation: token)
         }
     }
@@ -177,11 +194,29 @@ public actor CastDiscovery {
             )
             browser.browseResultsChangedHandler = { results, _ in continuation.yield(.results(results)) }
             browser.stateUpdateHandler = { state in
-                if case .failed = state { continuation.yield(.failed) }
+                switch state {
+                case .ready: continuation.yield(.allowed)
+                case .waiting(let error) where isDenied(error): continuation.yield(.denied)
+                case .failed: continuation.yield(.failed)
+                default: break
+                }
             }
             continuation.onTermination = { _ in browser.cancel() }
             browser.start(queue: DispatchQueue(label: "castkit.browser"))
         }
+    }
+
+    static func isDenied(_ error: NWError) -> Bool {
+        guard case .dns(let code) = error else { return false }
+        return code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
+    }
+
+    private func accessChanged(_ allowed: Bool, generation token: UUID) async {
+        guard token == generation, allowed != isAllowed else { return }
+        isAllowed = allowed
+        guard let accessObserver else { return }
+        // In a task of its own: an observer may stop the search, which cancels the task that this runs in.
+        await Task { await accessObserver(allowed) }.value
     }
 
     /// iOS ends the search while the app is away. Whoever started it still waits for devices, so it starts again until

@@ -91,6 +91,50 @@ struct CastKitDiscoveryTests {
         await discovery.stop()
     }
 
+    @Test func tellsWhenLocalNetworkAccessIsTurnedOffAndOnAgain() async throws {
+        let browser = ScriptedBrowser()
+        let discovery = CastDiscovery(browse: browser.browse, timing: quickTiming)
+        let changes = AccessChanges()
+        await discovery.observeAccess { await changes.append($0) }
+        await discovery.start()
+        try await waitUntil { browser.running == 1 }
+        browser.send(.allowed)
+        browser.send(.denied)
+        browser.send(.denied)
+        try await waitUntil { await changes.values == [false] }
+
+        // Whoever asks later hears at once that access is off, also after a new search.
+        await discovery.refresh()
+        let laterChanges = AccessChanges()
+        await discovery.observeAccess { await laterChanges.append($0) }
+        #expect(await laterChanges.values == [false])
+        try await waitUntil { browser.running == 1 && browser.started == 2 }
+        browser.send(.allowed)
+        try await waitUntil { await laterChanges.values == [false, true] }
+        #expect(await changes.values == [false])
+        await discovery.stop()
+    }
+
+    @Test func anObserverThatStopsTheSearchIsNotCancelledWithIt() async throws {
+        let browser = ScriptedBrowser()
+        let discovery = CastDiscovery(browse: browser.browse, timing: quickTiming)
+        let wasCancelled = AccessChanges()
+        await discovery.observeAccess { _ in
+            await discovery.stop()
+            await wasCancelled.append(Task.isCancelled)
+        }
+        await discovery.start()
+        try await waitUntil { browser.running == 1 }
+        browser.send(.denied)
+        try await waitUntil { await wasCancelled.values == [false] }
+    }
+
+    @Test func onlyAPolicyErrorMeansThatAccessIsOff() {
+        #expect(CastDiscovery.isDenied(.dns(-65_570)))
+        #expect(!CastDiscovery.isDenied(.dns(-65_563)))
+        #expect(!CastDiscovery.isDenied(.posix(.EPERM)))
+    }
+
     private let quickTiming = CastDiscoveryTiming(restartPause: .milliseconds(20))
 
     private func waitUntil(_ predicate: @Sendable () async -> Bool) async throws {
@@ -104,6 +148,11 @@ struct CastKitDiscoveryTests {
 }
 
 private enum DiscoveryTestError: Error { case neverHappened }
+
+private actor AccessChanges {
+    private(set) var values: [Bool] = []
+    func append(_ value: Bool) { values.append(value) }
+}
 
 /// Stands in for Bonjour, so that no test browses the network.
 private final class ScriptedBrowser: Sendable {
