@@ -341,6 +341,49 @@ struct CastKitSessionTests: Sendable {
         }
     }
 
+    /// Two quick skips: the first load is given up, and the receiver ends the song before it all the same.
+    @Test func aLoadGivenUpForANewerOneIsNoTakeover() async throws {
+        try await withHarness(options: ScriptOptions(unmatchedRequestType: "QUEUE_LOAD")) { harness in
+            try await harness.session.connect()
+            try await harness.session.load(fixtureMedia())
+            let skip = Task { try await harness.session.loadQueue([CastQueueItem(media: fixtureMedia())]) }
+            try await waitUntil {
+                await harness.transport.snapshot().written.contains { json($0)?["type"].string == "QUEUE_LOAD" }
+            }
+            skip.cancel()
+            _ = await skip.result
+            try await harness.transport.broadcastStatus([
+                "mediaSessionId": .number(41), "playerState": .string("IDLE"), "idleReason": .string("INTERRUPTED"),
+            ])
+            try await waitUntil { await harness.session.mediaStatus?.idleReason == "INTERRUPTED" }
+            #expect(await harness.session.state == .connected)
+
+            // The next load is answered, and from then on another sender's song is a takeover again.
+            try await harness.session.load(fixtureMedia())
+            try await harness.transport.broadcastMedia(time: 0, state: .playing, mediaSessionID: 42)
+            try await waitUntil { await harness.session.state == .ended }
+        }
+    }
+
+    /// Nothing answers a load that never went out, so takeovers have to be noticed without waiting for one.
+    @Test func aLoadGivenUpBeforeItWasSentStillLeavesTakeoversVisible() async throws {
+        try await withHarness { harness in
+            try await harness.session.connect()
+            try await harness.session.load(fixtureMedia())
+            // Whether a load has gone out when it is given up depends on timing, so there are plenty of them.
+            for attempt in 0..<200 {
+                let skip = Task { try await harness.session.load(fixtureMedia()) }
+                for _ in 0..<(attempt % 8) { await Task.yield() }
+                skip.cancel()
+                _ = await skip.result
+            }
+            try await waitUntil {
+                try await harness.transport.broadcastMedia(time: 0, state: .playing, mediaSessionID: 42)
+                return await harness.session.state == .ended
+            }
+        }
+    }
+
     @Test func resumeDoesNotLaunchAMissingReceiverApplication() async throws {
         try await withHarness { harness in
             let error = await captureError { try await harness.session.connect(launchIfNeeded: false) }

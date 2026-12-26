@@ -38,6 +38,9 @@ public actor CastSession {
     private let timing: CastSessionTiming
     private var nextRequestID = Int.random(in: 1...1_000_000)
     private var pending: [Int: Pending] = [:]
+    /// Loads that were given up before their answer, for a newer one. The receiver still carries them out, and ends the
+    /// song before them, which would otherwise read as another sender taking over.
+    private var abandonedLoads: [Int: String] = [:]
     private var app: CastApplication?
     private var ownedMediaID: Int?
     private var mediaCache: [Int: CastMedia] = [:]
@@ -285,7 +288,8 @@ public actor CastSession {
     }
 
     private func command(_ type: String) async throws { _ = try await mediaRequest(["type": .string(type)]) }
-    private var hasPendingLoad: Bool { pending.values.contains { $0.type == "LOAD" || $0.type == "QUEUE_LOAD" } }
+    private static let loadTypes: Set<String> = ["LOAD", "QUEUE_LOAD"]
+    private var hasPendingLoad: Bool { pending.values.contains { Self.loadTypes.contains($0.type) } }
     private func validMedia(_ media: CastMedia) -> Bool {
         !media.contentID.isEmpty && media.contentID.utf8.count <= 1024 && !media.contentType.isEmpty
             && (media.duration.map { $0.isFinite && $0 >= 0 } ?? true)
@@ -339,7 +343,10 @@ public actor CastSession {
                     continuation: continuation, timeout: timer
                 )
                 Task { [weak self, channel] in
-                    guard await self?.hasPendingRequest(id) == true else { return }
+                    guard await self?.hasPendingRequest(id) == true else {
+                        await self?.requestWasNotSent(id)
+                        return
+                    }
                     do { try await channel.send(message) }
                     catch { await self?.failRequest(id, error: error) }
                 }
@@ -351,8 +358,12 @@ public actor CastSession {
 
     private func hasPendingRequest(_ id: Int) -> Bool { pending[id] != nil && !terminated && !closing }
 
+    /// Given up before it went out, a load has no answer to wait for.
+    private func requestWasNotSent(_ id: Int) { abandonedLoads[id] = nil }
+
     private func failRequest(_ id: Int, error: any Error) {
         guard let request = pending.removeValue(forKey: id) else { return }
+        if error is CancellationError, Self.loadTypes.contains(request.type) { abandonedLoads[id] = request.type }
         request.timeout.cancel()
         request.continuation.resume(throwing: error)
     }
@@ -406,6 +417,7 @@ public actor CastSession {
         let matching = pending[id].flatMap { $0.namespace == message.namespace && $0.source == message.sourceID ? $0 : nil }
         let errors = ["LAUNCH_ERROR", "INVALID_REQUEST", "LOAD_FAILED", "LOAD_CANCELLED", "INVALID_PLAYER_STATE", "ERROR"]
         if errors.contains(type) {
+            if message.namespace == CastNamespace.media { abandonedLoads[id] = nil }
             if matching != nil { failRequest(id, error: CastError.requestFailed(json["reason"].string ?? type)) }
             return
         }
@@ -430,7 +442,8 @@ public actor CastSession {
                 }
             } else if matching?.type == "LAUNCH" { accepted = false }
         } else if message.namespace == CastNamespace.media, message.sourceID == app?.transportID, type == "MEDIA_STATUS" {
-            try updateMedia(json, loadType: matching.flatMap { ["LOAD", "QUEUE_LOAD"].contains($0.type) ? $0.type : nil })
+            let loadType = matching.flatMap { Self.loadTypes.contains($0.type) ? $0.type : nil }
+            try updateMedia(json, loadType: loadType ?? abandonedLoads.removeValue(forKey: id))
             accepted = true
         }
         if accepted, matching != nil { completeRequest(id, json: json) }
@@ -439,7 +452,7 @@ public actor CastSession {
     private func updateMedia(_ json: CastJSON, loadType: String?) throws {
         guard let statuses = json["status"].array else { throw CastError.invalidMessage }
         let isLoad = loadType != nil
-        let loading = hasPendingLoad
+        let loading = hasPendingLoad || !abandonedLoads.isEmpty
         if statuses.isEmpty {
             mediaStatus = nil
             ownedMediaID = nil
@@ -521,6 +534,8 @@ public actor CastSession {
 
     private func completeRequest(_ id: Int, json: CastJSON) {
         guard let request = pending.removeValue(forKey: id) else { return }
+        // The receiver has dealt with every load before the one it answered.
+        if Self.loadTypes.contains(request.type) { abandonedLoads.removeAll() }
         request.timeout.cancel()
         request.continuation.resume(returning: json)
     }
