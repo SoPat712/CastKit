@@ -63,10 +63,27 @@ public struct CastDevice: Sendable, Equatable, Identifiable {
     }
 }
 
+struct CastDiscoveryTiming: Sendable {
+    var restartPause: Duration = .seconds(2)
+}
+
+/// What a search for devices reports while it runs.
+enum CastBrowserEvent: Sendable {
+    case results(Set<NWBrowser.Result>)
+    case failed
+}
+
 /// Browses only between explicit start and stop calls.
 public actor CastDiscovery {
+    /// Starts a search that ends with its stream. Tests put their own here, as none of them may browse the network.
+    typealias Browse = @Sendable () -> AsyncStream<CastBrowserEvent>
+
     private let queue = DispatchQueue(label: "castkit.discovery")
-    private var browser: NWBrowser?
+    private let browse: Browse
+    private let timing: CastDiscoveryTiming
+    private var browsing: Task<Void, Never>?
+    /// Whether browsing failed and starts again in a moment.
+    private var isRestarting = false
     private var generation = UUID()
     private var resolutions: [NWEndpoint: NWConnection] = [:]
     private var expiryTasks: [NWEndpoint: Task<Void, Never>] = [:]
@@ -75,10 +92,18 @@ public actor CastDiscovery {
     private var observers: [UUID: AsyncStream<[CastDevice]>.Continuation] = [:]
 
     /// Creates an idle browser; call start only while device discovery is requested.
-    public init() {}
+    public init() {
+        browse = Self.browseBonjour
+        timing = CastDiscoveryTiming()
+    }
+
+    init(browse: @escaping Browse, timing: CastDiscoveryTiming) {
+        self.browse = browse
+        self.timing = timing
+    }
 
     deinit {
-        browser?.cancel()
+        browsing?.cancel()
         for connection in resolutions.values { connection.cancel() }
         for task in expiryTasks.values { task.cancel() }
         for observer in observers.values { observer.finish() }
@@ -98,29 +123,21 @@ public actor CastDiscovery {
 
     /// Starts Bonjour browsing and resolves each service's actual host and port.
     public func start() {
-        guard browser == nil else { return }
+        guard browsing == nil else { return }
+        isRestarting = false
         let token = UUID()
         generation = token
-        let browser = NWBrowser(
-            for: .bonjourWithTXTRecord(type: "_googlecast._tcp", domain: "local."), using: .tcp
-        )
-        self.browser = browser
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { await self?.update(results, generation: token) }
+        browsing = Task { [weak self, browse] in
+            for await event in browse() { await self?.received(event, generation: token) }
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            if case .failed = state {
-                Task { await self?.failed(generation: token) }
-            }
-        }
-        browser.start(queue: queue)
     }
 
     /// Stops browsing and cancels outstanding resolutions, without keeping LAN activity alive.
     public func stop() {
+        isRestarting = false
         generation = UUID()
-        browser?.cancel()
-        browser = nil
+        browsing?.cancel()
+        browsing = nil
         for connection in resolutions.values { connection.cancel() }
         for task in expiryTasks.values { task.cancel() }
         resolutions.removeAll()
@@ -132,7 +149,7 @@ public actor CastDiscovery {
 
     /// Re-resolves current services after a failed connection instead of reusing an old group leader.
     public func refresh() {
-        guard browser != nil else { return }
+        guard browsing != nil || isRestarting else { return }
         stop()
         start()
     }
@@ -145,7 +162,44 @@ public actor CastDiscovery {
 
     private func removeObserver(_ id: UUID) { observers[id] = nil }
     private func publish() { for observer in observers.values { observer.yield(snapshot) } }
-    private func failed(generation token: UUID) { if token == generation { stop() } }
+
+    private func received(_ event: CastBrowserEvent, generation token: UUID) {
+        switch event {
+        case .results(let results): update(results, generation: token)
+        case .failed: failed(generation: token)
+        }
+    }
+
+    private static func browseBonjour() -> AsyncStream<CastBrowserEvent> {
+        AsyncStream { continuation in
+            let browser = NWBrowser(
+                for: .bonjourWithTXTRecord(type: "_googlecast._tcp", domain: "local."), using: .tcp
+            )
+            browser.browseResultsChangedHandler = { results, _ in continuation.yield(.results(results)) }
+            browser.stateUpdateHandler = { state in
+                if case .failed = state { continuation.yield(.failed) }
+            }
+            continuation.onTermination = { _ in browser.cancel() }
+            browser.start(queue: DispatchQueue(label: "castkit.browser"))
+        }
+    }
+
+    /// iOS ends the search while the app is away. Whoever started it still waits for devices, so it starts again until
+    /// `stop()` is called.
+    private func failed(generation token: UUID) {
+        guard token == generation else { return }
+        stop()
+        isRestarting = true
+        let failure = generation
+        Task { [weak self, timing] in
+            do { try await Task.sleep(for: timing.restartPause) } catch { return }
+            await self?.startAgain(after: failure)
+        }
+    }
+
+    private func startAgain(after failure: UUID) {
+        if failure == generation, isRestarting { start() }
+    }
 
     private func update(_ updated: Set<NWBrowser.Result>, generation token: UUID) {
         guard token == generation else { return }
