@@ -268,8 +268,8 @@ extension CastVolume {
 }
 
 extension CastReceiverStatus {
-    init(_ json: CastJSON) throws {
-        guard json.object != nil else { throw CastError.invalidMessage }
+    init?(_ json: CastJSON) {
+        guard json.object != nil else { return nil }
         applications = (json["applications"].array ?? []).compactMap { app in
             guard let appID = app["appId"].string, let sessionID = app["sessionId"].string,
                   let transportID = app["transportId"].string else { return nil }
