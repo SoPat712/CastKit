@@ -443,7 +443,8 @@ struct CastKitSessionTests: Sendable {
             let snapshot = await harness.transport.snapshot()
             #expect(!snapshot.closed)
             let play = try #require(snapshot.written.last)
-            let requestID = try #require(json(play)?["requestId"].integer)
+            let request = try #require(json(play))
+            let requestID = try #require(request["requestId"].integer)
             let candidates = snapshot.delivered.filter { json($0)?["requestId"].integer == requestID }
             #expect(candidates.contains { $0.namespace == CastNamespace.receiver })
             #expect(candidates.contains { $0.sourceID == "web-other" })
