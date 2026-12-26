@@ -4,6 +4,9 @@ struct CastSessionTiming: Sendable {
     var heartbeatInterval: Duration = .seconds(5)
     var silenceTimeout: Duration = .seconds(15)
     var requestTimeout: Duration = .seconds(5)
+    /// A receiver answers a load once the song has loaded, and a server can take its time to begin one (a sleeping
+    /// disk, a conversion). A device that is gone is noticed by its silence long before this.
+    var loadTimeout: Duration = .seconds(60)
     var launchTimeout: Duration = .seconds(120)
 }
 
@@ -188,7 +191,7 @@ public actor CastSession {
         guard !hasPendingLoad else { throw CastError.invalidState }
         _ = try await mediaRequest([
             "type": .string("LOAD"), "media": media.json, "autoplay": .bool(autoplay), "currentTime": .number(currentTime)
-        ], requiresMedia: false)
+        ], requiresMedia: false, timeout: timing.loadTimeout)
     }
 
     /// Replaces playback with a receiver queue, starting at an array index and time in seconds.
@@ -201,7 +204,7 @@ public actor CastSession {
             "type": .string("QUEUE_LOAD"), "items": .array(items.map(\.json)),
             "startIndex": .number(Double(startIndex)), "repeatMode": .string("REPEAT_OFF"),
             "currentTime": .number(currentTime)
-        ], requiresMedia: false)
+        ], requiresMedia: false, timeout: timing.loadTimeout)
     }
 
     /// Appends entries to the current receiver queue without changing the current entry.
@@ -298,14 +301,18 @@ public actor CastSession {
         )
     }
 
-    private func mediaRequest(_ body: [String: CastJSON], requiresMedia: Bool = true) async throws -> CastJSON {
+    private func mediaRequest(
+        _ body: [String: CastJSON], requiresMedia: Bool = true, timeout: Duration? = nil
+    ) async throws -> CastJSON {
         guard let app, state == .connected || state == .connecting else { throw CastError.invalidState }
         var body = body
         if requiresMedia {
             guard let mediaStatus, mediaStatus.playerState != .idle else { throw CastError.invalidState }
             body["mediaSessionId"] = .number(Double(mediaStatus.mediaSessionID))
         }
-        return try await request(namespace: CastNamespace.media, destination: app.transportID, source: senderID, body: body)
+        return try await request(
+            namespace: CastNamespace.media, destination: app.transportID, source: senderID, body: body, timeout: timeout
+        )
     }
 
     private func request(

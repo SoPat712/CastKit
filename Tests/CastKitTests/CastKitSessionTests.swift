@@ -391,6 +391,26 @@ struct CastKitSessionTests: Sendable {
         }
     }
 
+    /// A server can take longer to begin a song than a receiver takes to answer anything else.
+    @Test func aLoadWaitsLongerThanOtherRequests() async throws {
+        let timing = CastSessionTiming(
+            heartbeatInterval: .seconds(30), silenceTimeout: .seconds(60),
+            requestTimeout: .milliseconds(100), loadTimeout: .milliseconds(500), launchTimeout: .seconds(2)
+        )
+        for type in ["LOAD", "QUEUE_LOAD"] {
+            try await withHarness(options: ScriptOptions(unmatchedRequestType: type), timing: timing) { harness in
+                try await harness.session.connect()
+                let began = ContinuousClock.now
+                let error = await captureError {
+                    if type == "LOAD" { try await harness.session.load(fixtureMedia()) }
+                    else { try await harness.session.loadQueue([CastQueueItem(media: fixtureMedia())]) }
+                }
+                #expect(error == .timedOut)
+                #expect(began.duration(to: .now) >= .milliseconds(500))
+            }
+        }
+    }
+
     @Test func disconnectClosesBothVirtualConnections() async throws {
         try await withHarness { harness in
             try await harness.session.connect()
