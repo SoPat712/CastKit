@@ -11,8 +11,13 @@ enum CastNamespace {
 
 /// An authenticated, framed Cast connection. A channel is used for one connection attempt.
 public actor CastChannel {
+    private struct AuthenticationFailure: Error { let reason: any Error }
+
     /// The single-consumer stream of messages received after authentication succeeds.
     public nonisolated let messages: AsyncThrowingStream<CastMessage, any Error>
+    /// Why the device check failed, for logs, after connecting threw `CastError.authenticationFailed`. It is a
+    /// `CastAuthError` if `CastDeviceVerifier` refused the device, and a `CastError` if the device gave no readable answer.
+    public private(set) var authenticationFailure: (any Error)?
     private let continuation: AsyncThrowingStream<CastMessage, any Error>.Continuation
     private let device: CastDevice
     private let transport: any CastTransport
@@ -79,6 +84,10 @@ public actor CastChannel {
                 }
             }
             return identity
+        } catch let failure as AuthenticationFailure {
+            authenticationFailure = failure.reason
+            await finish(error: CastError.authenticationFailed)
+            throw CastError.authenticationFailed
         } catch {
             await finish(error: error)
             throw error
@@ -117,7 +126,7 @@ public actor CastChannel {
                 guard message.sourceID == "receiver-0",
                       message.destinationID == "sender-0" || message.destinationID == "*",
                       message.namespace == CastNamespace.authentication, message.payloadType == .binary,
-                      let payload = message.payloadBinary else { throw CastError.authenticationFailed }
+                      let payload = message.payloadBinary else { throw CastError.invalidMessage }
                 let response = try CastDeviceAuthWire.response(from: payload)
                 let identity = try authenticator.verify(response, context: CastAuthContext(
                     sentNonce: nonce, tlsCertificate: certificate,
@@ -126,9 +135,9 @@ public actor CastChannel {
                 for buffered in messages.dropFirst() { continuation.yield(buffered) }
                 return identity
             }
-            throw CastError.authenticationFailed
+            throw CastError.connectionClosed
         } catch {
-            throw CastError.authenticationFailed
+            throw AuthenticationFailure(reason: error)
         }
     }
 

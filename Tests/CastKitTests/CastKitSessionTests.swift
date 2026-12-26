@@ -259,6 +259,23 @@ struct CastKitSessionTests: Sendable {
         #expect(firstNonce != secondNonce)
     }
 
+    @Test func aRefusedDeviceLeavesItsReason() async throws {
+        try await withHarness(rejection: CastAuthError.revokedPublicKey) { harness in
+            #expect(await harness.session.authenticationFailure == nil)
+            #expect(await captureError { try await harness.session.connect() } == .authenticationFailed)
+            #expect(await harness.session.authenticationFailure as? CastAuthError == .revokedPublicKey)
+            #expect(await harness.session.state == .failed(.authenticationFailed))
+        }
+        try await withHarness(options: ScriptOptions(authReply: .hangUp)) { harness in
+            #expect(await captureError { try await harness.session.connect() } == .authenticationFailed)
+            #expect(await harness.session.authenticationFailure as? CastError == .connectionClosed)
+        }
+        try await withHarness { harness in
+            try await harness.session.connect()
+            #expect(await harness.session.authenticationFailure == nil)
+        }
+    }
+
     @Test func authErrorClosesBeforeVirtualConnect() async throws {
         try await withHarness(options: ScriptOptions(authReply: .error)) { harness in
             let error = await captureError { try await harness.session.connect() }
@@ -476,6 +493,7 @@ struct CastKitSessionTests: Sendable {
         try await withHarness(options: ScriptOptions(authReply: .silent)) { harness in
             let error = await captureError { _ = try await harness.channel.connect(timeout: .milliseconds(50)) }
             #expect(error == .timedOut)
+            #expect(await harness.channel.authenticationFailure == nil)
             let snapshot = await harness.transport.snapshot()
             #expect(snapshot.closed)
             #expect(snapshot.written.count == 1)
@@ -581,7 +599,7 @@ struct CastKitSessionTests: Sendable {
     }
 
     private func rejectedAuthenticationNonce() async throws -> Data {
-        try await withHarness(rejectAuthentication: true) { harness in
+        try await withHarness(rejection: CastError.authenticationFailed) { harness in
             let error = await captureError { try await harness.session.connect() }
             #expect(error == .authenticationFailed)
             let snapshot = await harness.transport.snapshot()
@@ -622,12 +640,12 @@ struct CastKitSessionTests: Sendable {
     }
 
     private func withHarness<Result: Sendable>(
-        options: ScriptOptions = ScriptOptions(), rejectAuthentication: Bool = false,
+        options: ScriptOptions = ScriptOptions(), rejection: (any Error)? = nil,
         timing: CastSessionTiming? = nil,
         operation: @Sendable (SessionHarness) async throws -> Result
     ) async throws -> Result {
         let transport = ScriptedCastTransport(options: options)
-        let authenticator = SessionAuthenticator(reject: rejectAuthentication)
+        let authenticator = SessionAuthenticator(rejection: rejection)
         let device = CastDevice(
             id: "fixture-device", name: "Fixture speaker group", model: "Fixture model",
             host: "127.0.0.1", port: 32_041, isGroup: true, advertisesVideoOutput: true
@@ -773,15 +791,15 @@ private final class SessionAuthenticator: CastDeviceAuthenticating, @unchecked S
     }
 
     private let lock = NSLock()
-    private let reject: Bool
+    private let rejection: (any Error)?
     private var contexts: [CastAuthContext] = []
     private var responses: [CastAuthResponse] = []
 
-    init(reject: Bool) { self.reject = reject }
+    init(rejection: (any Error)?) { self.rejection = rejection }
 
     func verify(_ response: CastAuthResponse, context: CastAuthContext) throws -> CastDeviceIdentity {
         lock.withLock { contexts.append(context); responses.append(response) }
-        if reject { throw CastError.authenticationFailed }
+        if let rejection { throw rejection }
         return CastDeviceIdentity(commonName: "Fixture Cast device", isAudioOnly: false)
     }
 
@@ -810,7 +828,7 @@ private actor ChannelObservation {
 }
 
 private struct ScriptOptions: Sendable {
-    enum AuthReply: Sendable { case success, error, silent, nonAuth }
+    enum AuthReply: Sendable { case success, error, silent, nonAuth, hangUp }
     var authReply: AuthReply = .success
     var initiallyRunning = false
     var binaryJSON = false
@@ -952,6 +970,7 @@ private actor ScriptedCastTransport: CastTransport {
         challenge = Challenge(message: message, nonce: nonce, hashAlgorithm: hashAlgorithm, signatureAlgorithm: signatureAlgorithm)
         switch options.authReply {
         case .silent: return
+        case .hangUp: close()
         case .nonAuth:
             try sendHeartbeatPing()
         case .error:

@@ -21,6 +21,9 @@ public actor CastSession {
     public private(set) var state: CastSessionState = .disconnected
     /// The identity returned by the injected device authenticator.
     public private(set) var identity: CastDeviceIdentity?
+    /// Why the device check failed, for logs, after `connect()` threw `CastError.authenticationFailed`. It is a
+    /// `CastAuthError` if `CastDeviceVerifier` refused the device, and a `CastError` if the device gave no readable answer.
+    public var authenticationFailure: (any Error)? { get async { await channel.authenticationFailure } }
     /// The most recent platform status, including unsolicited broadcasts.
     public private(set) var receiverStatus: CastReceiverStatus?
     /// The most recent media status, or nil when no media session exists.
