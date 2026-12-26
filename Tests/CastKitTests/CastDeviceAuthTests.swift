@@ -4,7 +4,9 @@ import Foundation
 import Security
 import Testing
 
-private struct CastDeviceAuthTests {
+// One at a time: making keys keeps a thread busy for seconds, and all of these at once left none for the tests that
+// wait for something to happen.
+@Suite(.serialized) private struct CastDeviceAuthTests {
     @Test func verifiesNonceThenExactTLSCertificateDER() throws {
         let fixture = try CastAuthFixture()
         let identity = try fixture.verifier().verify(fixture.response(), context: fixture.context())
