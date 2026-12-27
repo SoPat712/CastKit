@@ -50,6 +50,32 @@ struct CastKitSessionTests: Sendable {
         }
     }
 
+    @Test func aQueueChangesWhileItPlays() async throws {
+        try await withHarness { harness in
+            try await harness.session.connect()
+            func item(_ entry: String) -> CastQueueItem {
+                CastQueueItem(media: fixtureMedia(), customData: ["entry": entry])
+            }
+            try await harness.session.loadQueue([item("one"), item("two")])
+            try await harness.session.insertQueueItems([item("next")], before: 102)
+            #expect(try await harness.session.queueItemIDs() == [101, 103, 102])
+            try await harness.session.removeQueueItems([102])
+            #expect(try await harness.session.queueItemIDs() == [101, 103])
+            let status = await harness.session.mediaStatus
+            #expect(status?.currentItemID == 101)
+            #expect(status?.items.map(\.customData) == [["entry": "one"], ["entry": "next"]])
+            #expect(await captureError { try await harness.session.removeQueueItems([]) } == .invalidArgument)
+
+            let written = await harness.transport.snapshot().written.compactMap(json)
+            let insertion = try #require(written.first { $0["type"].string == "QUEUE_INSERT" })
+            #expect(insertion["insertBefore"].integer == 102)
+            #expect(insertion["mediaSessionId"].integer == 41)
+            let removal = try #require(written.first { $0["type"].string == "QUEUE_REMOVE" })
+            #expect(removal["itemIds"].array?.compactMap(\.integer) == [102])
+            #expect(removal["mediaSessionId"].integer == 41)
+        }
+    }
+
     @Test func loadPreservesCustomDataOnTheWire() async throws {
         try await withHarness { harness in
             try await harness.session.connect()
@@ -1057,11 +1083,25 @@ private actor ScriptedCastTransport: CastTransport {
                 currentTime = body["currentTime"].number ?? 0
                 mediaState = current["autoplay"].bool == false ? .paused : .playing
             } else if type == "QUEUE_INSERT" {
-                for item in body["items"].array ?? [] {
-                    var fields = item.object ?? [:]
-                    fields["itemId"] = .number(Double(queueItems.count + 101))
-                    queueItems.append(.object(fields))
+                let place = body["insertBefore"].integer.flatMap { id in
+                    queueItems.firstIndex { $0["itemId"].integer == id }
                 }
+                let start = queueItems.count + 101
+                let added = (body["items"].array ?? []).enumerated().map { index, item in
+                    var fields = item.object ?? [:]
+                    fields["itemId"] = .number(Double(start + index))
+                    return CastJSON.object(fields)
+                }
+                queueItems.insert(contentsOf: added, at: place ?? queueItems.endIndex)
+            } else if type == "QUEUE_REMOVE" {
+                let gone = body["itemIds"].array?.compactMap(\.integer) ?? []
+                queueItems.removeAll { item in item["itemId"].integer.map(gone.contains) == true }
+            } else if type == "QUEUE_GET_ITEM_IDS" {
+                try sendJSON([
+                    "type": .string("QUEUE_ITEM_IDS"), "requestId": .number(Double(id)),
+                    "itemIds": .array(queueItems.map { $0["itemId"] }),
+                ], namespace: CastNamespace.media, source: appTransport, destination: message.sourceID)
+                return
             } else if type == "SET_VOLUME" {
                 streamLevel = body["volume"]["level"].number ?? streamLevel
             } else if type == "PLAY" { mediaState = .playing }

@@ -78,7 +78,7 @@ await discovery.observeAccess { isAllowed in
 It's called on each change, and at once if access is already known to be off.
 
 ### What else you can do
-- **Queues:** `loadQueue` (with per-item `customData`) and `insertQueueItems`.
+- **Queues:** `loadQueue` (with per-item `customData`), `insertQueueItems`, `removeQueueItems` and `queueItemIDs`.
 - **Playback:** `play`, `pause` and `seek`.
 - **Volume:** `setVolume` sets the device volume, and `setStreamVolume` sets the stream volume when the receiver supports it.
 - **Status:** `receiverStatuses`, `mediaStatuses` and `states` are async streams.

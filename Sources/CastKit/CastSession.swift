@@ -213,11 +213,31 @@ public actor CastSession {
         ], requiresMedia: false, timeout: timing.loadTimeout)
     }
 
-    /// Appends entries to the current receiver queue without changing the current entry.
-    public func insertQueueItems(_ items: [CastQueueItem]) async throws {
+    /// Adds entries to the current receiver queue without changing the current entry: before the entry with the
+    /// receiver's id `itemID`, or at the end when it is nil or no longer in the queue.
+    public func insertQueueItems(_ items: [CastQueueItem], before itemID: Int? = nil) async throws {
         guard validQueue(items) else { throw CastError.invalidArgument }
-        _ = try await mediaRequest(["type": .string("QUEUE_INSERT"), "items": .array(items.map(\.json))])
+        var body: [String: CastJSON] = ["type": .string("QUEUE_INSERT"), "items": .array(items.map(\.json))]
+        if let itemID { body["insertBefore"] = .number(Double(itemID)) }
+        _ = try await mediaRequest(body)
         ownsQueue = ownedMediaID != nil
+    }
+
+    /// Removes entries by the receiver's ids. The current entry plays on unless it is one of them; the receiver then
+    /// goes on to the one after it.
+    public func removeQueueItems(_ itemIDs: [Int]) async throws {
+        guard !itemIDs.isEmpty else { throw CastError.invalidArgument }
+        _ = try await mediaRequest([
+            "type": .string("QUEUE_REMOVE"), "itemIds": .array(itemIDs.map { .number(Double($0)) })
+        ])
+    }
+
+    /// The receiver's ids of every entry in its queue, in order. A media status names only the ones around the
+    /// current entry.
+    public func queueItemIDs() async throws -> [Int] {
+        let answer = try await mediaRequest(["type": .string("QUEUE_GET_ITEM_IDS")])
+        guard let ids = answer["itemIds"].array else { throw CastError.invalidMessage }
+        return ids.compactMap(\.integer)
     }
 
     /// Resumes the current media session.
@@ -458,6 +478,8 @@ public actor CastSession {
                 return
             }
             accepted = true
+        } else if message.namespace == CastNamespace.media, message.sourceID == app?.transportID, type == "QUEUE_ITEM_IDS" {
+            accepted = matching?.type == "QUEUE_GET_ITEM_IDS"
         }
         if accepted, matching != nil { completeRequest(id, json: json) }
     }
