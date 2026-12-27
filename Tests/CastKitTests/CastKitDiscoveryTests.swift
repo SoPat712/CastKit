@@ -73,8 +73,12 @@ struct CastKitDiscoveryTests {
         browser.send(.failed)
         try await waitUntil { browser.running == 0 }
         await discovery.stop()
+        // On a slow machine the pause may be over before the stop, and the search has started once more.
+        try await waitUntil { browser.running == 0 }
+        let started = browser.started
         try await Task.sleep(for: quickTiming.restartPause * 4)
-        #expect(browser.started == 5)
+        #expect(browser.started == started)
+        #expect(browser.running == 0)
     }
 
     @Test func refreshStartsASearchThatWaitsToStartAgain() async throws {
