@@ -140,6 +140,7 @@ struct CastKitDiscoveryTests {
         let browser = ScriptedBrowser()
         let resolver = ScriptedResolver([
             CastAddress(host: "192.0.2.1", port: 8009), CastAddress(host: "192.0.2.2", port: 32_041),
+            CastAddress(host: "192.0.2.3", port: 8009),
         ])
         let discovery = CastDiscovery(browse: browser.browse, resolve: resolver.resolve, timing: quickTiming)
         await discovery.start()
@@ -158,7 +159,8 @@ struct CastKitDiscoveryTests {
         // The same details again are no reason to ask again.
         browser.send(.results([service(name: "Kitchen speaker")]))
         browser.send(.results([service(name: "Kitchen speaker"), service("other", name: "Attic")]))
-        try await waitUntil { await resolver.calls == 3 }
+        try await waitUntil { await list(discovery).count == 2 }
+        #expect(await resolver.calls == 3)
         await discovery.stop()
         #expect(await list(discovery).isEmpty)
     }
