@@ -73,7 +73,8 @@ struct CastKitDiscoveryTests {
         browser.send(.failed)
         try await waitUntil { browser.running == 0 }
         await discovery.stop()
-        // On a slow machine the pause may be over before the stop, and the search has started once more.
+        // On a slow machine the pause may be over before the stop, and a search that began meanwhile shows up late.
+        try await Task.sleep(for: quickTiming.restartPause * 4)
         try await waitUntil { browser.running == 0 }
         let started = browser.started
         try await Task.sleep(for: quickTiming.restartPause * 4)

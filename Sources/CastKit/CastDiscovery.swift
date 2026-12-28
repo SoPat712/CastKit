@@ -172,6 +172,8 @@ public actor CastDiscovery {
         let token = UUID()
         generation = token
         browsing = Task { [weak self, browse] in
+            // Stopped before it began, it would still open a search, only to close it again.
+            guard !Task.isCancelled else { return }
             for await event in browse() { await self?.received(event, generation: token) }
         }
     }
