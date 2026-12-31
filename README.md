@@ -1,8 +1,8 @@
 # CastKit
 
-A Google Cast (Cast v2) sender for Apple platforms in pure Swift. It uses no Google SDK and has no dependencies, only Apple's frameworks (Network, Security, CryptoKit). It finds Chromecast and Google Home devices on the local network, checks that each one is a genuine Cast device, and plays audio on it through Google's Default Media Receiver.
+A Google Cast (Cast v2) sender for Apple platforms, written in pure Swift. There's no Google SDK in it and no dependencies, just Apple's own frameworks (Network, Security, CryptoKit). It finds Chromecast and Google Home devices on the local network, checks that each one is a genuine Cast device, and plays audio on it through Google's Default Media Receiver.
 
-CastKit talks only to Cast devices on the local network: briefly to each one it finds, to learn its address, and then to the one you connect to. It contacts no Google services and has no analytics.
+CastKit only talks to Cast devices on the local network: briefly to each one it finds, to learn its address, and then to the one you connect to. It never contacts Google's services, and there are no analytics.
 
 ## Device check
 Before CastKit sends anything to a device, the device must prove it's genuine. CastKit makes the checks that Chromium makes, and is stricter where the list says so:
