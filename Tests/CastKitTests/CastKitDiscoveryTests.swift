@@ -71,7 +71,7 @@ struct CastKitDiscoveryTests {
         await discovery.start()
         try await waitUntil { browser.running == 1 }
         browser.send(.failed)
-        try await waitUntil { browser.running == 0 }
+        try await waitUntil { browser.ended == 5 }
         await discovery.stop()
         // On a slow machine the pause may be over before the stop, and a search that began meanwhile shows up late.
         try await Task.sleep(for: quickTiming.restartPause * 4)
@@ -320,6 +320,8 @@ private final class ScriptedBrowser: Sendable {
     private let state = Mutex(State())
     var started: Int { state.withLock { $0.started } }
     var running: Int { state.withLock { $0.searches.count } }
+    /// Only grows, where `running` may be back at one before a test looks.
+    var ended: Int { state.withLock { $0.started - $0.searches.count } }
 
     @Sendable func browse() -> AsyncStream<CastBrowserEvent> {
         let (stream, continuation) = AsyncStream<CastBrowserEvent>.makeStream()
